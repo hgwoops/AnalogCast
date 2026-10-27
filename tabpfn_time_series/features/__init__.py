@@ -7,6 +7,7 @@ from .basic_features import (
 from .auto_features import AutoSeasonalFeature
 from .covariate_features import KnownCovariateLagFeature
 from .feature_transformer import FeatureTransformer
+from .retrieval_features import RetrievalFeatureGenerator
 
 __all__ = [
     "RunningIndexFeature",
@@ -16,4 +17,5 @@ __all__ = [
     "PeriodicSinCosineFeature",
     "KnownCovariateLagFeature",
     "FeatureTransformer",
+    "RetrievalFeatureGenerator",
 ]

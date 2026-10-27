@@ -36,6 +36,38 @@ Concretely, we:
 For more details, see our [paper](https://arxiv.org/abs/2501.02945v3) and the [TabPFN-3 report](https://priorlabs.ai/reports/tabpfn-3).
 <!-- and our [poster](docs/tabpfn-ts-neurips-poster.pdf) (presented at NeurIPS 2024 TRL and TSALM workshops). -->
 
+## 🔍 Retrieval-augmented features (fork addition)
+
+`RetrievalFeatureGenerator` appends the top-k historical segments that resemble
+the query window as feature columns. It targets the one thing a direct
+multi-step table cannot construct on its own: the target's own lags are
+unavailable on horizon rows, but an earlier segment does have a legal value at
+every horizon offset.
+
+```python
+from tabpfn_time_series import TabPFNTSPipeline
+from tabpfn_time_series.features import RetrievalFeatureGenerator
+from tabpfn_time_series.pipeline import TABPFN_TS_DEFAULT_FEATURES
+
+retrieval = RetrievalFeatureGenerator(window=96, k=5)
+pipeline = TabPFNTSPipeline(
+    temporal_features=[retrieval, *TABPFN_TS_DEFAULT_FEATURES],
+)
+```
+
+Each column holds the matched segment's value at the same offset relative to the
+series' last context row, rescaled to the query window's level; horizon rows
+therefore read the analogue's continuation. Segments must end at least
+`horizon` steps before the forecast origin, so a column never reads a value at
+or after it. Context rows get the same relative offset, without which TabPFN
+would see an all-missing column in its in-context training set.
+
+`min_gap` (default: one window) applies non-maximum suppression, since at stride
+1 adjacent segments are near-copies. Use `organization="aggregate"`
+(`mean`/`median`/`q10`/`q90`, four columns) when `k` would crowd the column
+budget. Run `python scripts/retrieval_forecast.py --featurize-only` to inspect
+the added columns without downloading weights.
+
 ## 🧮 Covariate model — what's used vs. what's not
 
 TabPFN-TS treats forecasting as **univariate, target-history + known-future
