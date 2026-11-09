@@ -141,6 +141,44 @@ def test_aggregate_columns_are_populated():
     assert np.isfinite(out["retrieval_mean"].to_numpy()[N_CONTEXT:]).all()
 
 
+def test_similarity_weighting_is_populated():
+    values, _ = motif_series()
+    generator = RetrievalFeatureGenerator(
+        window=WINDOW, k=3, organization="aggregate", weighting="similarity"
+    )
+    out = generator.generate(build_frame(values, N_CONTEXT))
+
+    for name in generator.column_names():
+        assert name in out.columns
+        assert np.isfinite(out[name].to_numpy()[N_CONTEXT:]).all()
+
+
+def test_similarity_weighting_tracks_the_best_match():
+    """A weak analogue must not drag the aggregate away from the closest one."""
+    values, _ = motif_series()
+    frame = build_frame(values, N_CONTEXT)
+
+    aligned = RetrievalFeatureGenerator(window=WINDOW, k=3).generate(frame)
+    uniform = RetrievalFeatureGenerator(
+        window=WINDOW, k=3, organization="aggregate"
+    ).generate(frame)
+    weighted = RetrievalFeatureGenerator(
+        window=WINDOW, k=3, organization="aggregate", weighting="similarity"
+    ).generate(frame)
+
+    horizon = slice(N_CONTEXT, None)
+    best = aligned["retrieval_0"].to_numpy()[horizon]
+    uniform_gap = np.abs(uniform["retrieval_mean"].to_numpy()[horizon] - best).mean()
+    weighted_gap = np.abs(weighted["retrieval_mean"].to_numpy()[horizon] - best).mean()
+
+    assert weighted_gap < uniform_gap
+
+
+def test_rejects_unknown_weighting():
+    with pytest.raises(ValueError, match="unknown weighting"):
+        RetrievalFeatureGenerator(window=8, k=2, weighting="kernel")
+
+
 def test_too_short_context_leaves_columns_empty():
     values = np.arange(20, dtype=float)
     out = RetrievalFeatureGenerator(window=32, k=2).generate(build_frame(values, 10))

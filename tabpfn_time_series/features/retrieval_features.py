@@ -15,6 +15,7 @@ __all__ = ["RetrievalFeatureGenerator"]
 Metric = Literal["pearson", "euclidean"]
 Normalization = Literal["level", "zscore"]
 Organization = Literal["aligned", "aggregate"]
+Weighting = Literal["uniform", "similarity"]
 
 AGGREGATE_STATS = ("mean", "median", "q10", "q90")
 
@@ -37,6 +38,11 @@ class RetrievalFeatureGenerator(FeatureGenerator):
 
     Matched segments must end at least ``horizon`` steps before ``anchor``, so a
     column can never read a value at or after the forecast origin.
+
+    With ``organization="aggregate"`` the k aligned columns are collapsed into four
+    statistics. ``weighting="uniform"`` treats every analogue alike;
+    ``weighting="similarity"`` weights them by their match score, so a weak match
+    cannot drag the aggregate away from the strongest one.
     """
 
     def __init__(
@@ -47,6 +53,7 @@ class RetrievalFeatureGenerator(FeatureGenerator):
         metric: Metric = "pearson",
         normalization: Normalization = "level",
         organization: Organization = "aligned",
+        weighting: Weighting = "uniform",
         min_gap: int | None = None,
         similarity_floor: float | None = None,
         include_similarity: bool = False,
@@ -63,6 +70,8 @@ class RetrievalFeatureGenerator(FeatureGenerator):
             raise ValueError(f"unknown normalization {normalization!r}")
         if organization not in ("aligned", "aggregate"):
             raise ValueError(f"unknown organization {organization!r}")
+        if weighting not in ("uniform", "similarity"):
+            raise ValueError(f"unknown weighting {weighting!r}")
         if min_gap is not None and min_gap < 1:
             raise ValueError(f"min_gap must be >= 1, got {min_gap}")
 
@@ -71,6 +80,7 @@ class RetrievalFeatureGenerator(FeatureGenerator):
         self.metric = metric
         self.normalization = normalization
         self.organization = organization
+        self.weighting = weighting
         self.min_gap = min_gap
         self.similarity_floor = similarity_floor
         self.include_similarity = include_similarity
@@ -165,19 +175,75 @@ class RetrievalFeatureGenerator(FeatureGenerator):
                 columns[f"{self.prefix}_{rank}"] = column
         elif aligned:
             matrix = np.vstack(aligned)
-            with warnings.catch_warnings():
-                # Rows before the earliest matched segment are all-NaN by design.
-                warnings.simplefilter("ignore", RuntimeWarning)
-                columns[f"{self.prefix}_mean"] = np.nanmean(matrix, axis=0)
-                columns[f"{self.prefix}_median"] = np.nanmedian(matrix, axis=0)
-                columns[f"{self.prefix}_q10"] = np.nanquantile(matrix, 0.1, axis=0)
-                columns[f"{self.prefix}_q90"] = np.nanquantile(matrix, 0.9, axis=0)
+            columns.update(self._aggregate_columns(matrix, match["scores"]))
 
         if self.include_similarity:
             for rank, score in enumerate(match["scores"]):
                 columns[f"{self.prefix}_sim_{rank}"] = np.full(n, float(score))
 
         return columns
+
+    def _aggregate_columns(
+        self, matrix: np.ndarray, scores: np.ndarray
+    ) -> dict[str, np.ndarray]:
+        names = [f"{self.prefix}_{stat}" for stat in AGGREGATE_STATS]
+
+        if self.weighting == "uniform":
+            with warnings.catch_warnings():
+                # Rows before the earliest matched segment are all-NaN by design.
+                warnings.simplefilter("ignore", RuntimeWarning)
+                return dict(
+                    zip(
+                        names,
+                        (
+                            np.nanmean(matrix, axis=0),
+                            np.nanmedian(matrix, axis=0),
+                            np.nanquantile(matrix, 0.1, axis=0),
+                            np.nanquantile(matrix, 0.9, axis=0),
+                        ),
+                    )
+                )
+
+        # Negative correlations carry no analogue information; drop them rather
+        # than letting them cancel a good match out.
+        weights = np.clip(np.asarray(scores, dtype=float), 0.0, None)
+        if weights.sum() <= 1e-12:
+            weights = np.ones_like(weights)
+        weights = weights / weights.sum()
+
+        valid = ~np.isnan(matrix)
+        weighted = np.where(valid, weights[:, None], 0.0)
+        denominator = weighted.sum(axis=0)
+        numerator = np.sum(np.where(valid, matrix, 0.0) * weighted, axis=0)
+        mean = np.divide(
+            numerator,
+            denominator,
+            out=np.full(matrix.shape[1], np.nan),
+            where=denominator > 0,
+        )
+
+        return {
+            names[0]: mean,
+            names[1]: self._weighted_quantile(matrix, weights, 0.5),
+            names[2]: self._weighted_quantile(matrix, weights, 0.1),
+            names[3]: self._weighted_quantile(matrix, weights, 0.9),
+        }
+
+    @staticmethod
+    def _weighted_quantile(
+        matrix: np.ndarray, weights: np.ndarray, q: float
+    ) -> np.ndarray:
+        # Ascending sort puts NaN last, so the leading entries carry all the mass.
+        order = np.argsort(matrix, axis=0, kind="stable")
+        sorted_values = np.take_along_axis(matrix, order, axis=0)
+        valid = ~np.isnan(sorted_values)
+        cumulative = np.cumsum(np.where(valid, weights[:, None], 0.0), axis=0)
+        hits = cumulative >= q * cumulative[-1]
+        any_hit = hits.any(axis=0)
+        index = np.argmax(hits, axis=0)
+        index = np.where(any_hit, index, len(weights) - 1)
+        picked = np.take_along_axis(sorted_values, index[None, :], axis=0)[0]
+        return np.where(any_hit, picked, np.nan)
 
     def _match(
         self, values: np.ndarray, n_context: int, horizon: int

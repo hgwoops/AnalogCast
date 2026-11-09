@@ -195,7 +195,12 @@ def featurize_only(case: Case, extras: list[FeatureGenerator]) -> None:
         tabpfn_mode=TabPFNMode.LOCAL,
     )
     train, test = pipeline.featurize(context, future)
-    names = [generator.name for generator in extras]
+    names = []
+    for generator in extras:
+        if hasattr(generator, "column_names"):
+            names.extend(generator.column_names())
+        else:
+            names.append(generator.name)
     print(f"  {case.name}: train={train.shape} test={test.shape} added={names}")
     for name in names:
         on_context = int(train[name].notna().sum())
