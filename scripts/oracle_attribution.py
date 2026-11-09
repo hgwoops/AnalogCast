@@ -1,9 +1,12 @@
 """Attribute forecast error to missing information with oracle features.
 
-Each arm adds one column that carries information the model cannot normally
-see. Comparing arms says where the error lives: if ``oracle_trend`` closes most
-of the gap to ``oracle_target``, the missing piece is trend extrapolation; if
-nothing but ``oracle_target`` helps, the bottleneck is model capacity.
+Each arm adds one column carrying information the model cannot normally see.
+Comparing arms says where the error lives: if ``oracle_trend`` closes most of
+the gap to ``oracle_leak`` (the target itself as a feature, an information
+ceiling), the missing piece is trend extrapolation; if nothing but
+``oracle_leak`` helps, the bottleneck is model capacity. The legal counterparts
+(``trend_anchor``, ``seasonal_anchor``, ``lag_horizon``) use only context data
+and bound what the model can capture without leaking the future.
 
     python scripts/oracle_attribution.py --dry-run      # featurize only, no weights
     python scripts/oracle_attribution.py                # full run
@@ -124,12 +127,17 @@ def build_arms(case: Case) -> dict[str, list[FeatureGenerator]]:
 
     arms: dict[str, list[FeatureGenerator]] = {"base": []}
 
-    oracle_target = np.full(n, np.nan)
-    oracle_target[n_context:] = case.values[n_context:]
-    arms["oracle_target"] = [column(oracle_target, "oracle_target")]
+    # Information ceiling: the target itself, present on every row so the
+    # column is not ignored in-context. Expected MAE near zero.
+    arms["oracle_leak"] = [column(case.values, "oracle_leak")]
 
     arms["oracle_trend"] = [column(fitted_line(slice(None)), "oracle_trend")]
     arms["trend_anchor"] = [column(fitted_line(slice(None, n_context)), "trend_anchor")]
+
+    # Legal "repeat last period": row p sees the value exactly one horizon back.
+    lag_horizon = np.full(n, np.nan)
+    lag_horizon[case.horizon :] = case.values[: n - case.horizon]
+    arms["lag_horizon"] = [column(lag_horizon, "lag_horizon")]
 
     if case.period and n >= 2 * case.period:
         from statsmodels.tsa.seasonal import STL
@@ -140,6 +148,16 @@ def build_arms(case: Case) -> dict[str, list[FeatureGenerator]]:
         arms["oracle_seasonal"] = [
             column(seasonal.to_numpy(), "oracle_seasonal")
         ]
+
+        # Legal counterpart: decompose context only, then tile the last cycle.
+        context_seasonal = STL(
+            pd.Series(case.values[:n_context]), period=case.period, robust=True
+        ).fit().seasonal.to_numpy()
+        anchor = np.empty(n)
+        anchor[:n_context] = context_seasonal
+        offsets = np.arange(n - n_context) % case.period
+        anchor[n_context:] = context_seasonal[n_context - case.period + offsets]
+        arms["seasonal_anchor"] = [column(anchor, "seasonal_anchor")]
 
     return arms
 
