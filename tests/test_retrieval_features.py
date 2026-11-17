@@ -174,6 +174,27 @@ def test_similarity_weighting_tracks_the_best_match():
     assert weighted_gap < uniform_gap
 
 
+def test_dtw_metric_recovers_the_matched_episode():
+    values, continuation = motif_series()
+    out = RetrievalFeatureGenerator(window=WINDOW, k=1, metric="dtw").generate(
+        build_frame(values, N_CONTEXT)
+    )
+
+    assert np.allclose(out["retrieval_0"].to_numpy()[N_CONTEXT:], continuation)
+
+
+def test_dtw_distance_is_zero_for_identical_windows():
+    generator = RetrievalFeatureGenerator(window=8, k=1, metric="dtw")
+    window = np.linspace(0.0, 1.0, 16)
+
+    assert generator._dtw_distance(window, window) == pytest.approx(0.0)
+
+
+def test_rejects_unknown_metric():
+    with pytest.raises(ValueError, match="unknown metric"):
+        RetrievalFeatureGenerator(window=8, k=2, metric="cosine")
+
+
 def test_rejects_unknown_weighting():
     with pytest.raises(ValueError, match="unknown weighting"):
         RetrievalFeatureGenerator(window=8, k=2, weighting="kernel")

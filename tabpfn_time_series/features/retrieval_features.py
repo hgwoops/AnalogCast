@@ -12,7 +12,7 @@ from .feature_generator_base import FeatureGenerator
 
 __all__ = ["RetrievalFeatureGenerator"]
 
-Metric = Literal["pearson", "euclidean"]
+Metric = Literal["pearson", "euclidean", "dtw"]
 Normalization = Literal["level", "zscore"]
 Organization = Literal["aligned", "aggregate"]
 Weighting = Literal["uniform", "similarity"]
@@ -64,7 +64,7 @@ class RetrievalFeatureGenerator(FeatureGenerator):
             raise ValueError(f"window must be >= 2, got {window}")
         if k < 1:
             raise ValueError(f"k must be >= 1, got {k}")
-        if metric not in ("pearson", "euclidean"):
+        if metric not in ("pearson", "euclidean", "dtw"):
             raise ValueError(f"unknown metric {metric!r}")
         if normalization not in ("level", "zscore"):
             raise ValueError(f"unknown normalization {normalization!r}")
@@ -292,6 +292,13 @@ class RetrievalFeatureGenerator(FeatureGenerator):
             query_norm = max(float(np.sqrt(np.sum(normalized_query * normalized_query))), 1e-12)
             dot = np.sum(normalized_segments * normalized_query, axis=1)
             scores = dot / (segment_norm * query_norm)
+        elif self.metric == "dtw":
+            scores = -np.asarray(
+                [
+                    self._dtw_distance(normalized_query, segment)
+                    for segment in normalized_segments
+                ]
+            )
         else:
             difference = normalized_segments - normalized_query
             scores = -np.sqrt(np.sum(difference * difference, axis=1))
@@ -305,6 +312,28 @@ class RetrievalFeatureGenerator(FeatureGenerator):
             "mean_query": mean_query,
             "std_query": std_query,
         }
+
+    def _dtw_distance(self, query: np.ndarray, segment: np.ndarray) -> float:
+        """Sakoe-Chiba banded DTW distance, averaged over the alignment path.
+
+        A narrow band keeps the cost at O(window * band) per segment; unconstrained
+        DTW lets any timestep match any other, which for seasonal windows erases
+        exactly the phase lag the retrieval is supposed to measure.
+        """
+        n = len(query)
+        band = max(2, n // 10)
+        previous = np.full(n + 1, np.inf)
+        previous[0] = 0.0
+        for i in range(1, n + 1):
+            current = np.full(n + 1, np.inf)
+            low = max(1, i - band)
+            high = min(n, i + band)
+            for j in range(low, high + 1):
+                cost = abs(segment[j - 1] - query[i - 1])
+                current[j] = cost + min(previous[j], previous[j - 1], current[j - 1])
+            previous = current
+        distance = float(previous[n])
+        return distance / n if np.isfinite(distance) else np.inf
 
     def _select(self, scores: np.ndarray) -> np.ndarray:
         # Adjacent segments overlap almost completely, so a plain top-k would return

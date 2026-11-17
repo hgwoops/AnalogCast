@@ -58,10 +58,17 @@ class ContextPrediction(FeatureGenerator):
     feature for long series.
     """
 
-    def __init__(self, window: int, k: int = K, name: str = "retrieval_pred") -> None:
+    def __init__(
+        self,
+        window: int,
+        k: int = K,
+        name: str = "retrieval_pred",
+        metric: str = "pearson",
+    ) -> None:
         self.window = window
         self.k = k
         self.name = name
+        self.metric = metric
 
     def generate(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
@@ -82,7 +89,9 @@ class ContextPrediction(FeatureGenerator):
         return df
 
     def _series(self, values: np.ndarray, n_context: int, horizon: int) -> np.ndarray:
-        generator = RetrievalFeatureGenerator(window=self.window, k=self.k)
+        generator = RetrievalFeatureGenerator(
+            window=self.window, k=self.k, metric=self.metric
+        )
         result = np.full(len(values), np.nan)
 
         for row in range(n_context):
